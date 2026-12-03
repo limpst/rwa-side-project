@@ -7,6 +7,33 @@ This project turns discretionary market insight into systematic, testable tradin
 
 ---
 
+## Quick start (this repo's code)
+
+```bash
+pip install -r requirements.txt
+
+python -m rover regime                                   # detect regime, suggest strategies
+python -m rover backtest --strategy breakout             # cost-aware backtest
+python -m rover backtest --strategy ma_cross --param fast=10 --param slow=50 --long-only
+python -m rover optimize --strategy mean_reversion       # parameter grid search
+python -m rover walkforward --strategy ma_cross          # in-sample vs out-of-sample check
+python -m rover paper --strategy ma_cross                # bar-by-bar paper trading replay
+python -m rover --csv data/btcusdt_1h.csv backtest       # your own OHLCV CSV
+
+python -m pytest -q                                      # 15 tests
+```
+
+Without `--csv`, a synthetic regime-switching dataset is used so everything runs offline.
+
+| Module | Step | What it does |
+|---|---|---|
+| `rover/strategies.py` | Define | MA crossover, Donchian breakout (+volume filter), z-score mean reversion, volatility targeting |
+| `rover/regime.py` | Define | Uptrend / downtrend / range / high-volatility detection → playbook |
+| `rover/backtest.py` | Backtest · Refine | Next-bar execution (no look-ahead), fees + slippage, Sharpe/MDD, grid search, walk-forward |
+| `rover/paper.py` | Execute | Paper trader with stop & close, stop & keep, pause new orders, run log |
+
+📄 Technical report (overview, motivation, glossary, algorithms, references): [`docs/TECHNICAL_REPORT.md`](docs/TECHNICAL_REPORT.md)
+
 ## Overview
 
 | | |
