@@ -63,3 +63,33 @@ def synthetic_ohlcv(
     return pd.DataFrame(
         {"open": open_, "high": high, "low": low, "close": close, "volume": volume}, index=idx
     )
+
+
+def add_synthetic_funding(
+    df: pd.DataFrame, interval_hours: float = 8.0, seed: int | None = 0
+) -> pd.DataFrame:
+    """Add a `funding_rate` column (per bar) that leans with the trend and sometimes flips sign.
+
+    Real perps typically settle every 8h at ~0.01% when neutral; positive when longs crowd in.
+    """
+    rng = np.random.default_rng(seed)
+    bar_hours = pd.Series(df.index).diff().median().total_seconds() / 3600 if len(df) > 1 else 1.0
+    momentum = df["close"].pct_change(48).fillna(0.0).to_numpy()
+    per_interval = 0.0001 + 0.002 * momentum + rng.normal(0, 0.00005, len(df))
+    out = df.copy()
+    out["funding_rate"] = per_interval * (bar_hours / interval_hours)
+    return out
+
+
+def load_funding_csv(df: pd.DataFrame, path: str, interval_hours: float = 8.0) -> pd.DataFrame:
+    """Merge exchange funding history (timestamp, funding_rate per settlement) onto OHLCV bars."""
+    f = pd.read_csv(path)
+    f.columns = [c.strip().lower() for c in f.columns]
+    ts = f["timestamp"]
+    unit = "ms" if np.issubdtype(ts.dtype, np.number) and ts.iloc[0] > 1e11 else None
+    f.index = pd.to_datetime(ts, unit=unit, utc=True) if unit else pd.to_datetime(ts, utc=True)
+    bar_hours = pd.Series(df.index).diff().median().total_seconds() / 3600
+    rate = f["funding_rate"].astype(float).reindex(df.index, method="ffill").fillna(0.0)
+    out = df.copy()
+    out["funding_rate"] = rate * (bar_hours / interval_hours)
+    return out
