@@ -116,3 +116,120 @@ def test_paper_pause_blocks_new_entries(df):
     trader.pause_new_orders()
     replay(trader, df.iloc[:400], warmup=100)
     assert trader.qty == 0 and not trader.fills
+
+
+# ---- PDF coverage: new features -------------------------------------------------
+from rover import marketplace  # noqa: E402
+from rover.assistant import CAPABILITIES, ask  # noqa: E402
+from rover.data import add_synthetic_funding  # noqa: E402
+from rover.regime import PLAYBOOK  # noqa: E402
+from rover.security import (  # noqa: E402
+    SUPPORTED_AGENTS, SUPPORTED_EXCHANGES, ApiCredentials, KeyPermissions,
+    check_permissions, deployment_checklist,
+)
+
+
+@pytest.fixture(scope="module")
+def fdf(df):
+    return add_synthetic_funding(df, seed=1)
+
+
+@pytest.mark.parametrize("name", ["ma_trend", "price_channel", "two_profit_targets", "risk_off"])
+def test_new_strategies_bounded(df, name):
+    sig = get_strategy(name).signal(df)
+    assert sig.between(-1, 1).all()
+
+
+def test_two_profit_targets_long_only_and_scales_out(df):
+    sig = get_strategy("two_profit_targets").signal(df)
+    assert (sig >= 0).all()
+    assert set(sig.unique()) <= {0.0, 0.5, 1.0}
+
+
+def test_risk_off_stays_in_cash(df):
+    res = run_backtest(df, get_strategy("risk_off"))
+    assert res.metrics["final_equity"] == pytest.approx(10_000.0)
+
+
+def test_funding_arb_earns_funding_not_price(fdf):
+    strat = get_strategy("funding_arb")
+    free = run_backtest(fdf, strat, BacktestConfig(fee_bps=0, slippage_bps=0))
+    pos = free.position
+    expected = (pos * fdf["funding_rate"]).add(1).prod() * 10_000
+    assert free.metrics["final_equity"] == pytest.approx(expected)
+    with pytest.raises(ValueError):
+        strat.signal(df=fdf.drop(columns="funding_rate"))
+
+
+def test_maker_taker_blend():
+    cfg = BacktestConfig(maker_bps=2, taker_bps=10, maker_ratio=0.5)
+    assert cfg.effective_fee_bps == 6
+    assert BacktestConfig(fee_bps=3).effective_fee_bps == 3
+
+
+def test_workbench_report(df):
+    txt = run_backtest(df, get_strategy("ma_cross")).workbench("BTC/USDT")
+    assert "workbench backtest" in txt and "bps maker" in txt and "do not guarantee" in txt
+
+
+def test_playbook_covers_all_regimes():
+    assert set(PLAYBOOK) == {
+        "uptrend", "downtrend", "range", "high_volatility", "funding_shift", "uncertain"
+    }
+    for v in PLAYBOOK.values():
+        for s in v["strategies"]:
+            get_strategy(s)
+
+
+def test_marketplace_match_btc_trend_busy():
+    picks = marketplace.match("I trade BTC trends and can't watch the market all day.")
+    assert picks[0]["key"] == "two_profit_targets"
+    short = marketplace.match("daily signals with the option to go short")
+    assert {p["key"] for p in short} >= {"price_channel", "ma_trend"}
+
+
+def test_marketplace_compare(df):
+    t = marketplace.compare(["ma_cross", "breakout"], df)
+    assert {"ann_return", "sharpe", "max_drawdown", "trades_per_day"} <= set(t.columns)
+
+
+@pytest.mark.parametrize(
+    "prompt,intent",
+    [
+        ("BTC is ranging. What setups fit?", "explore"),
+        ("Enter only on a breakout with higher volume.", "define_rules"),
+        ("How did this setup hold up over the last year?", "backtest"),
+        ("Show me the 90-day BTC/USDT backtest. Include trading fees, return, and drawdown.", "backtest"),
+        ("Cut max drawdown without killing upside.", "improve"),
+        ("Run this in paper so I can step away overnight.", "deploy_paper"),
+        ("Funding flipped negative. How should I adjust?", "funding_adjust"),
+    ],
+)
+def test_plain_language_prompts(fdf, prompt, intent):
+    assert ask(prompt, fdf).intent == intent
+    assert len(CAPABILITIES) == 6
+
+
+def test_live_requires_approval():
+    with pytest.raises(PermissionError):
+        PaperTrader(get_strategy("ma_cross"), mode="live")
+
+
+def test_paper_reconcile_and_pnl(df):
+    trader = replay(PaperTrader(get_strategy("price_channel")), df.iloc[:500], warmup=100)
+    s = trader.status()
+    assert s["reconciled"] == "OK" and s["exchange"].endswith("Demo")
+    assert s["equity"] == pytest.approx(10_000 + trader.realized_pnl + trader.unrealized_pnl, abs=0.05)
+    trader.exchange.position += 0.5  # simulate a drift between trader and account
+    assert trader.reconcile()["ok"] is False
+    assert trader.state == State.PAUSED
+
+
+def test_security_rules():
+    assert check_permissions(KeyPermissions(True, True, False)) == []
+    assert check_permissions(KeyPermissions(True, True, True))
+    chk = deployment_checklist("binance", "vps", "paper", KeyPermissions(True, True, False))
+    assert chk["ok"]
+    assert "secret" not in repr(ApiCredentials("binance", "abcdefgh123", "secret"))
+    assert set(SUPPORTED_EXCHANGES) == {"binance", "okx", "bybit", "bitget", "gateio"}
+    assert "Claude Code" in SUPPORTED_AGENTS
